@@ -4,7 +4,7 @@
 
 ## 概述
 
-`Cardputer Agent Node` 是一个基于 M5Stack Cardputer ADV 的便携式 Agent 节点 demo。
+`Cardputer Agent Node` 是一个基于 M5Stack Cardputer ADV 的便携式 Agent 节点原型。
 
 这个版本验证了一条轻量链路：
 
@@ -36,7 +36,7 @@ Cardputer voice input
 
 ## 适用场景
 
-- 会议 demo
+- 便携 Agent 节点方向验证
 - 可穿戴 Agent 终端原型
 - 设备端最小交互方案验证
 - 更完整硬件节点之前的过渡实现
@@ -51,13 +51,13 @@ Cardputer voice input
 ## 建议的 GitHub Release 标题
 
 ```text
-v0.1.0 - First public Cardputer agent node demo
+v0.1.0 - First public release of Cardputer Agent Node
 ```
 
 ## 建议的 GitHub Release 简介
 
 ```text
-First public demo release of a lightweight Cardputer-based agent node.
+First public release of a lightweight Cardputer-based agent node.
 This version captures voice on-device, relays audio to a local bridge,
 uses OpenClaw for transcription and session messaging, and displays text replies on screen.
 ```
