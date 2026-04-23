@@ -209,11 +209,16 @@ void AgentGUI::update() {
         case AGENT_THINKING:
             drawThinkingAnim();   // 只画旋转指针，不清屏
             break;
+        case AGENT_REPLY:
+            drawIdleAnim();
+            break;
         case AGENT_SPEAKING:
             drawSpeakingAnim();   // 只画扩散环，不清屏
             break;
+        case AGENT_INSTALLER:
+            break;
         case AGENT_CONNECTING_WIFI:
-        case AGENT_CONNECTING_SERVER:
+        case AGENT_CONNECTING_BRIDGE:
             drawConnectingAnim(); // 跳动圆点
             break;
         case AGENT_PROVISIONING:
@@ -228,9 +233,13 @@ void AgentGUI::update() {
     }
     
     // 回复对话框覆盖层
-    if (replyDirty && showReplyText && currentReplyText.length() > 0) {
+    if (replyDirty && showReplyText && currentReplyText.length() > 0 && !showComposeBox) {
         drawReplyOverlay();
         replyDirty = false;
+    }
+    if (composeDirty && showComposeBox) {
+        drawComposeOverlay();
+        composeDirty = false;
     }
 }
 
@@ -241,6 +250,7 @@ void AgentGUI::setState(AgentState state) {
     resetAnimationCaches();
     if (state == AGENT_BOOT || state == AGENT_PROVISIONING || state == AGENT_LISTENING || state == AGENT_ERROR) {
         clearReply();
+        clearComposer();
     }
     
     // 每个状态都是全新的干净画面
@@ -262,7 +272,7 @@ void AgentGUI::setState(AgentState state) {
             drawProvisioningStatic();
             break;
             
-        case AGENT_CONNECTING_SERVER:
+        case AGENT_CONNECTING_BRIDGE:
             drawConnectingStatic("Bridge", COLOR_WHITE);
             break;
             
@@ -277,9 +287,19 @@ void AgentGUI::setState(AgentState state) {
         case AGENT_THINKING:
             drawThinkingStatic();
             break;
+
+        case AGENT_REPLY:
+            drawReplyStatic();
+            break;
             
         case AGENT_SPEAKING:
             drawSpeakingStatic();
+            break;
+
+        case AGENT_INSTALLER:
+            M5Cardputer.Display.setTextColor(COLOR_GREEN);
+            M5Cardputer.Display.setTextSize(2);
+            M5Cardputer.Display.drawString("Installer", 5, 4);
             break;
             
         case AGENT_ERROR:
@@ -289,8 +309,11 @@ void AgentGUI::setState(AgentState state) {
             break;
     }
 
-    if (showReplyText && currentReplyText.length() > 0) {
+    if (showReplyText && currentReplyText.length() > 0 && !showComposeBox) {
         replyDirty = true;
+    }
+    if (showComposeBox) {
+        composeDirty = true;
     }
 }
 
@@ -317,7 +340,7 @@ void AgentGUI::hideReply() {
     if (currentState == AGENT_IDLE) {
         M5Cardputer.Display.setTextColor(COLOR_GRAY);
         M5Cardputer.Display.setTextSize(1);
-        M5Cardputer.Display.drawString("KEY to talk", screenW / 2 - 30, screenH - 18);
+        M5Cardputer.Display.drawString("BtnA talk / Fn+I flash", screenW / 2 - 58, screenH - 18);
     } else if (currentState == AGENT_THINKING) {
         M5Cardputer.Display.setTextColor(COLOR_GRAY);
         M5Cardputer.Display.setTextSize(1);
@@ -327,6 +350,39 @@ void AgentGUI::hideReply() {
         M5Cardputer.Display.setTextSize(1);
         M5Cardputer.Display.drawString("Release to send", screenW / 2 - 35, screenH - 18);
     }
+}
+
+void AgentGUI::showComposer(const String& text) {
+    currentComposeText = text;
+    showComposeBox = true;
+    composeDirty = true;
+}
+
+void AgentGUI::hideComposer() {
+    if (!showComposeBox && currentComposeText.length() == 0) {
+        return;
+    }
+    const int boxX = REPLY_BOX_X;
+    const int boxY = screenH - REPLY_BOX_Y_OFFSET;
+    const int boxW = screenW - 8;
+    const int boxH = REPLY_BOX_HEIGHT;
+    clearComposer();
+    M5Cardputer.Display.fillRect(boxX, boxY, boxW, boxH, COLOR_BLACK);
+    if (showReplyText && currentReplyText.length() > 0) {
+        replyDirty = true;
+        drawReplyOverlay();
+        replyDirty = false;
+        return;
+    }
+    if (currentState == AGENT_IDLE || currentState == AGENT_REPLY) {
+        M5Cardputer.Display.setTextColor(COLOR_GRAY);
+        M5Cardputer.Display.setTextSize(1);
+        M5Cardputer.Display.drawString("BtnA talk / Fn+I flash", screenW / 2 - 58, screenH - 18);
+    }
+}
+
+bool AgentGUI::isComposerVisible() const {
+    return showComposeBox;
 }
 
 void AgentGUI::showError(const String& msg) {
@@ -340,10 +396,20 @@ void AgentGUI::showError(const String& msg) {
     M5Cardputer.Display.drawString("Check WiFi & Bridge", screenW / 2 - 50, screenH - 18);
 }
 
+bool AgentGUI::isReplyVisible() const {
+    return showReplyText && currentReplyText.length() > 0;
+}
+
 void AgentGUI::clearReply() {
     currentReplyText = "";
     showReplyText = false;
     replyDirty = false;
+}
+
+void AgentGUI::clearComposer() {
+    currentComposeText = "";
+    showComposeBox = false;
+    composeDirty = false;
 }
 
 void AgentGUI::drawReplyOverlay() {
@@ -360,6 +426,55 @@ void AgentGUI::drawReplyOverlay() {
     M5Cardputer.Display.drawString("AGENT", boxX + 8, boxY + 4);
 
     const String text = normalizeReplyTextForDisplay(currentReplyText, 120);
+
+    const bool useCnFont = containsNonAsciiUtf8(text);
+    const int maxLines = 3;
+    const int textWidth = boxW - 18;
+    const int lineHeight = useCnFont ? 10 : 9;
+    const int textClipX = boxX + 7;
+    const int textClipY = boxY + 14;
+    const int textClipW = boxW - 14;
+    const int textClipH = boxH - 16;
+
+    if (useCnFont) {
+        M5Cardputer.Display.setFont(&fonts::efontCN_10);
+    } else {
+        M5Cardputer.Display.setFont(nullptr);
+        M5Cardputer.Display.setTextSize(1);
+    }
+
+    const std::vector<String> lines = wrapUtf8Text(M5Cardputer.Display, text, textWidth, maxLines);
+    M5Cardputer.Display.setClipRect(textClipX, textClipY, textClipW, textClipH);
+    for (size_t i = 0; i < lines.size(); ++i) {
+        drawReplyLine(lines[i], boxX + 8, boxY + 14 + static_cast<int>(i) * lineHeight, useCnFont);
+    }
+    M5Cardputer.Display.clearClipRect();
+
+    if (useCnFont) {
+        M5Cardputer.Display.setFont(nullptr);
+        M5Cardputer.Display.setTextSize(1);
+    }
+}
+
+void AgentGUI::drawComposeOverlay() {
+    const int boxX = REPLY_BOX_X;
+    const int boxY = screenH - REPLY_BOX_Y_OFFSET;
+    const int boxW = screenW - 8;
+    const int boxH = REPLY_BOX_HEIGHT;
+
+    M5Cardputer.Display.fillRoundRect(boxX, boxY, boxW, boxH, 5, COLOR_BLACK);
+    M5Cardputer.Display.drawRoundRect(boxX, boxY, boxW, boxH, 5, COLOR_GREEN);
+    M5Cardputer.Display.fillRect(boxX + 6, boxY + 3, 30, 10, COLOR_BLACK);
+    M5Cardputer.Display.setTextColor(COLOR_GREEN);
+    M5Cardputer.Display.setTextSize(1);
+    M5Cardputer.Display.drawString("INPUT", boxX + 7, boxY + 4);
+
+    String text = currentComposeText;
+    if (text.length() == 0) {
+        text = "Type and press Enter";
+    } else {
+        text = "> " + text + "_";
+    }
 
     const bool useCnFont = containsNonAsciiUtf8(text);
     const int maxLines = 3;
@@ -409,7 +524,7 @@ void AgentGUI::drawIdleStatic() {
     drawOrionFaceStatic(screenW / 2, screenH / 2 - 2, COLOR_GREEN, 30);
     M5Cardputer.Display.setTextColor(COLOR_GRAY);
     M5Cardputer.Display.setTextSize(1);
-    M5Cardputer.Display.drawString("KEY to talk", screenW / 2 - 30, screenH - 18);
+    M5Cardputer.Display.drawString("BtnA talk / Fn+I flash", screenW / 2 - 58, screenH - 18);
 }
 
 void AgentGUI::drawIdleAnim() {
@@ -487,6 +602,16 @@ void AgentGUI::drawThinkingStatic() {
     M5Cardputer.Display.drawCircle(screenW / 2, screenH / 2 + 10, 18, COLOR_DIM);
     M5Cardputer.Display.drawCircle(screenW / 2, screenH / 2 + 10, 28, COLOR_DIM);
     M5Cardputer.Display.drawCircle(screenW / 2, screenH / 2 + 10, 38, COLOR_DIM);
+}
+
+void AgentGUI::drawReplyStatic() {
+    M5Cardputer.Display.setTextColor(COLOR_CYAN);
+    M5Cardputer.Display.setTextSize(2);
+    M5Cardputer.Display.drawString("Reply", 5, 4);
+    drawOrionFaceStatic(screenW / 2, screenH / 2 - 2, COLOR_GREEN, 30);
+    M5Cardputer.Display.setTextColor(COLOR_GRAY);
+    M5Cardputer.Display.setTextSize(1);
+    M5Cardputer.Display.drawString("BtnA talk / Fn+I flash", screenW / 2 - 58, screenH - 18);
 }
 
 void AgentGUI::drawThinkingAnim() {

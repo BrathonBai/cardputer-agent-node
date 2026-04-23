@@ -16,11 +16,13 @@ enum AgentState {
     AGENT_BOOT,
     AGENT_CONNECTING_WIFI,
     AGENT_PROVISIONING,
-    AGENT_CONNECTING_SERVER,
+    AGENT_CONNECTING_BRIDGE,
     AGENT_IDLE,
     AGENT_LISTENING,
     AGENT_THINKING,
+    AGENT_REPLY,
     AGENT_SPEAKING,
+    AGENT_INSTALLER,
     AGENT_ERROR
 };
 
@@ -35,7 +37,11 @@ public:
     void setTranscript(const String& text);
     void showReply(const String& text);
     void hideReply();
+    void showComposer(const String& text);
+    void hideComposer();
+    bool isComposerVisible() const;
     void showError(const String& msg);
+    bool isReplyVisible() const;
 
 private:
     AgentState currentState = AGENT_BOOT;
@@ -45,12 +51,16 @@ private:
     String currentReplyText = "";
     bool showReplyText = false;
     bool replyDirty = false;
+    String currentComposeText = "";
+    bool showComposeBox = false;
+    bool composeDirty = false;
     String currentErrorMsg = "";
     
     // --- 状态静态背景（setState 时画一次）---
     void drawIdleStatic();
     void drawListeningStatic();
     void drawThinkingStatic();
+    void drawReplyStatic();
     void drawSpeakingStatic();
     void drawConnectingStatic(const char* text, uint16_t color);
     void drawProvisioningStatic();
@@ -70,7 +80,9 @@ private:
     void drawWaveformBars(int cx, int cy, int count, uint16_t color);
     void drawExpandingRings(int cx, int cy, uint16_t color);
     void drawReplyOverlay();
+    void drawComposeOverlay();
     void clearReply();
+    void clearComposer();
     void drawReplyLine(const String& text, int x, int y, bool useCnFont);
     
     // 颜色

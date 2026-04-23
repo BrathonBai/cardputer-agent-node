@@ -19,6 +19,7 @@ Cardputer -> bridge.py -> OpenClaw Gateway -> session "cardputer"
 
 - Local `openclaw` CLI
 - A running OpenClaw Gateway
+- Optional `DASHSCOPE_API_KEY` if you want to use Aliyun `fun-asr-realtime` for Chinese speech recognition
 - Optional `OPENAI_API_KEY` only if you use the compatibility endpoints in `bridge.py`
 
 ## Health check
@@ -43,7 +44,7 @@ Important fields:
 ```bash
 cd /path/to/cardputer-agent-adv-fix
 source .venv/bin/activate
-python bridge_service/bridge.py
+DASHSCOPE_API_KEY=<your-key> ALIYUN_ASR_MODEL=fun-asr-realtime python bridge_service/bridge.py
 ```
 
 ## Override session key

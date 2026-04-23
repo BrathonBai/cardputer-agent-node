@@ -60,6 +60,22 @@ void WiFiProv::clearCredentials() {
     ip_addr = "";
 }
 
+void WiFiProv::importProfiles(const WiFiProfile* profiles, size_t count, bool clearExisting) {
+    if (!profiles || count == 0) {
+        return;
+    }
+    if (clearExisting) {
+        clearCredentials();
+    }
+    for (size_t i = 0; i < count; ++i) {
+        if (!profiles[i].isValid()) {
+            continue;
+        }
+        saveCredentials(profiles[i].ssid, profiles[i].pass);
+        Serial.println("Imported WiFi profile: " + profiles[i].ssid);
+    }
+}
+
 void WiFiProv::startProvisioning() {
     prov_started = true;
     
@@ -355,4 +371,44 @@ bool WiFiProv::saveScannedNetwork(int index, const String& pass) {
     Serial.println("Saving scanned WiFi: " + scannedSsids[index]);
     saveCredentials(scannedSsids[index], pass);
     return true;
+}
+
+bool WiFiProv::connectSavedSsid(const String& ssid) {
+    for (int i = 0; i < MAX_WIFI_PROFILES; ++i) {
+        String savedSsid;
+        String savedPass;
+        if (!getProfile(i, savedSsid, savedPass)) {
+            continue;
+        }
+        if (savedSsid == ssid) {
+            return connectToNetwork(savedSsid, savedPass);
+        }
+    }
+    return false;
+}
+
+bool WiFiProv::connectWithCredentials(const String& ssid, const String& pass, bool persist) {
+    if (persist) {
+        saveCredentials(ssid, pass);
+    }
+    return connectToNetwork(ssid, pass);
+}
+
+uint8_t WiFiProv::getScannedCount() const {
+    return scannedCount;
+}
+
+bool WiFiProv::getScannedNetwork(uint8_t index, String& ssid, int32_t& rssi, bool& open, bool& saved) {
+    if (index >= scannedCount) {
+        return false;
+    }
+    ssid = scannedSsids[index];
+    rssi = scannedRssi[index];
+    open = scannedOpen[index];
+    saved = findProfileBySsid(ssid) >= 0;
+    return true;
+}
+
+bool WiFiProv::hasSavedProfileForSsid(const String& ssid) {
+    return findProfileBySsid(ssid) >= 0;
 }

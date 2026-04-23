@@ -19,10 +19,28 @@
 
 - Cardputer 端按键录音
 - 通过 Wi‑Fi 把音频发送到本地 Python bridge
-- 通过 OpenClaw 做语音转写与会话发送
+- 通过阿里云 `fun-asr-realtime` 或 OpenClaw 做语音转写
+- 通过 OpenClaw 专属 session 发送会话消息
 - 在 Cardputer 屏幕上显示文本回复
+- 支持键盘文本输入作为低延迟备用入口
 - 支持串口配置 Wi‑Fi 与 bridge 地址
+- 支持扫描周围 Wi‑Fi、选择已保存网络、手动输入 SSID / 密码
 - 支持 bridge 断线后的有限重连
+- 支持按需拉取 IMU 快照，不再持续向宿主机刷传感器数据
+- 支持从 TF 卡选择节点固件并在设备内执行 OTA 安装
+
+## 本次更新
+
+这次公开版更新主要包含：
+
+- 接入阿里云 DashScope 实时语音识别，默认推荐模型为 `fun-asr-realtime`
+- 保留 OpenClaw 音频能力作为备用转写路径
+- 清理旧的后台注释/隐藏消息路径，避免向 OpenClaw session 注入无关内容
+- 增加设备端文本输入与对话框显示，降低纯语音链路的等待成本
+- 将 IMU 改为按需请求模式，避免持续刷屏和污染会话上下文
+- 增加 Wi‑Fi 选择界面、保存网络复用、手动输入配网流程
+- 增加 TF 卡节点包与设备内 OTA 固件安装能力
+- 对仓库默认值做去敏处理，移除个人 Wi‑Fi、局域网地址和本地路径
 
 ## 系统架构
 
@@ -33,7 +51,8 @@ Cardputer ADV
   └── Screen <- status/text <- bridge
 
 bridge.py
-  ├── openclaw capability audio transcribe
+  ├── aliyun dashscope ASR (fun-asr-realtime)
+  ├── openclaw capability audio transcribe (fallback)
   ├── openclaw gateway call sessions.send
   └── dedicated OpenClaw session: "cardputer"
 ```
@@ -76,7 +95,7 @@ cardputer-agent-adv-fix/
 - 本地可用的 `openclaw` CLI
 - 正常运行的 OpenClaw Gateway
 
-Python 依赖见 [requirements.txt](/Users/rongchongbai/Documents/New%20project/cardputer-agent-adv-fix/bridge_service/requirements.txt)。
+Python 依赖见 [`bridge_service/requirements.txt`](bridge_service/requirements.txt)。
 
 ## 快速开始
 
@@ -92,7 +111,7 @@ pip install -r bridge_service/requirements.txt
 2. 启动 bridge
 
 ```bash
-python bridge_service/bridge.py
+DASHSCOPE_API_KEY=<your-key> ALIYUN_ASR_MODEL=fun-asr-realtime python bridge_service/bridge.py
 ```
 
 3. 烧录固件

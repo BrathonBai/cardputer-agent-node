@@ -29,7 +29,7 @@ from pathlib import Path
 
 import websockets
 import aiohttp
-from fastapi import FastAPI, Request, Response
+from fastapi import FastAPI, HTTPException, Query, Request, Response
 import uvicorn
 
 # --- 配置 ---
@@ -56,10 +56,28 @@ LOCAL_WHISPER_INITIAL_PROMPT = os.environ.get(
 ).strip()
 OPENCLAW_AUDIO_MODEL = os.environ.get("OPENCLAW_AUDIO_MODEL", "").strip()
 OPENCLAW_AUDIO_CAPABILITY_AVAILABLE: bool | None = None if OPENCLAW_CLI else False
+DASHSCOPE_API_KEY = (
+    os.environ.get("DASHSCOPE_API_KEY", "").strip()
+    or os.environ.get("ALIYUN_DASHSCOPE_API_KEY", "").strip()
+)
+DASHSCOPE_WORKSPACE = (
+    os.environ.get("DASHSCOPE_WORKSPACE", "").strip()
+    or os.environ.get("ALIYUN_DASHSCOPE_WORKSPACE", "").strip()
+)
+ALIYUN_ASR_MODEL = os.environ.get("ALIYUN_ASR_MODEL", "fun-asr-realtime").strip() or "fun-asr-realtime"
+ALIYUN_ASR_WS_URL = (
+    os.environ.get("ALIYUN_ASR_WS_URL", "wss://dashscope.aliyuncs.com/api-ws/v1/inference").strip()
+    or "wss://dashscope.aliyuncs.com/api-ws/v1/inference"
+)
+ALIYUN_ASR_SAMPLE_RATE = int(os.environ.get("ALIYUN_ASR_SAMPLE_RATE", "16000"))
+ALIYUN_ASR_CHUNK_BYTES = int(os.environ.get("ALIYUN_ASR_CHUNK_BYTES", "4096"))
+LATEST_SENSOR_STATE: dict[str, dict] = {}
+ACTIVE_CARDPUTER_WRITER: asyncio.StreamWriter | None = None
+ACTIVE_CARDPUTER_ADDR: str | None = None
+PENDING_SENSOR_REQUESTS: dict[str, asyncio.Future] = {}
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("bridge")
-
 
 def load_openclaw_gateway_settings() -> tuple[str, str, str | None]:
     gateway_url = os.environ.get("OPENCLAW_GATEWAY_URL", "").strip()
@@ -124,9 +142,74 @@ async def health():
         "openclawCli": OPENCLAW_CLI or "",
         "openclawConfigPath": OPENCLAW_CONFIG_PATH_STR or "",
         "sessionKey": SESSION_KEY,
+        "cardputerConnected": ACTIVE_CARDPUTER_WRITER is not None,
+        "cardputerAddr": ACTIVE_CARDPUTER_ADDR or "",
         "localWhisperCli": LOCAL_WHISPER_CLI or "",
         "localWhisperModel": LOCAL_WHISPER_MODEL,
         "openclawAudioCapabilityAvailable": OPENCLAW_AUDIO_CAPABILITY_AVAILABLE,
+        "aliyunDashscopeConfigured": bool(DASHSCOPE_API_KEY),
+        "aliyunAsrModel": ALIYUN_ASR_MODEL,
+        "latestSensorState": LATEST_SENSOR_STATE,
+    }
+
+
+async def request_sensor_snapshot(sensor: str, timeout_ms: int = 5000) -> dict:
+    global ACTIVE_CARDPUTER_WRITER
+
+    writer = ACTIVE_CARDPUTER_WRITER
+    if writer is None:
+        raise RuntimeError("Cardputer not connected")
+
+    request_id = str(uuid.uuid4())
+    loop = asyncio.get_running_loop()
+    future = loop.create_future()
+    PENDING_SENSOR_REQUESTS[request_id] = future
+
+    try:
+        payload = {
+            "type": "sensor_request",
+            "sensor": sensor,
+            "requestId": request_id,
+        }
+        writer.write((json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8"))
+        await writer.drain()
+        return await asyncio.wait_for(future, timeout=timeout_ms / 1000.0)
+    finally:
+        PENDING_SENSOR_REQUESTS.pop(request_id, None)
+
+
+@app.post("/v1/sensors/{sensor}")
+async def fetch_sensor(sensor: str, refresh: bool = Query(default=True), timeoutMs: int = Query(default=5000, ge=500, le=15000)):
+    normalized_sensor = (sensor or "").strip().lower()
+    if normalized_sensor != "imu":
+        raise HTTPException(status_code=404, detail=f"Unsupported sensor: {sensor}")
+
+    if refresh:
+        try:
+            snapshot = await request_sensor_snapshot(normalized_sensor, timeout_ms=timeoutMs)
+            return {
+                "ok": True,
+                "sensor": normalized_sensor,
+                "source": "cardputer-live",
+                "data": snapshot,
+            }
+        except asyncio.TimeoutError as exc:
+            raise HTTPException(status_code=504, detail="Timed out waiting for Cardputer sensor snapshot") from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except Exception as exc:
+            logger.exception("Sensor request failed: %s", exc)
+            raise HTTPException(status_code=500, detail="Sensor request failed") from exc
+
+    cached = LATEST_SENSOR_STATE.get(normalized_sensor)
+    if cached is None:
+        raise HTTPException(status_code=404, detail=f"No cached data for sensor: {sensor}")
+
+    return {
+        "ok": True,
+        "sensor": normalized_sensor,
+        "source": "bridge-cache",
+        "data": cached,
     }
 
 
@@ -500,6 +583,117 @@ async def transcribe_via_openclaw_cli(audio_data: bytes) -> str | None:
         return extract_text_result(parsed)
 
 
+async def transcribe_via_aliyun_dashscope(audio_data: bytes) -> str | None:
+    if not DASHSCOPE_API_KEY:
+        return None
+
+    task_id = uuid.uuid4().hex
+    headers = {
+        "Authorization": f"bearer {DASHSCOPE_API_KEY}",
+        "X-DashScope-DataInspection": "enable",
+        "user-agent": f"cardputer-bridge/{sys.version_info.major}.{sys.version_info.minor} ({platform.system()} {platform.release()})",
+    }
+    if DASHSCOPE_WORKSPACE:
+        headers["X-DashScope-WorkSpace"] = DASHSCOPE_WORKSPACE
+
+    run_task = {
+        "header": {
+            "action": "run-task",
+            "task_id": task_id,
+            "streaming": "duplex",
+        },
+        "payload": {
+            "task_group": "audio",
+            "task": "asr",
+            "function": "recognition",
+            "model": ALIYUN_ASR_MODEL,
+            "parameters": {
+                "format": "wav",
+                "sample_rate": ALIYUN_ASR_SAMPLE_RATE,
+            },
+            "input": {},
+        },
+    }
+    finish_task = {
+        "header": {
+            "action": "finish-task",
+            "task_id": task_id,
+            "streaming": "duplex",
+        },
+        "payload": {
+            "input": {},
+        },
+    }
+
+    transcripts: list[str] = []
+    last_text = ""
+
+    try:
+        async with websockets.connect(
+            ALIYUN_ASR_WS_URL,
+            additional_headers=headers,
+            open_timeout=15,
+            close_timeout=5,
+            max_size=16 * 1024 * 1024,
+        ) as ws:
+            await ws.send(json.dumps(run_task, ensure_ascii=False))
+
+            started = False
+            while True:
+                raw = await asyncio.wait_for(ws.recv(), timeout=90)
+                if isinstance(raw, bytes):
+                    continue
+
+                message = json.loads(raw)
+                header = message.get("header", {}) or {}
+                event = str(header.get("event", "") or "")
+
+                if event == "task-started":
+                    started = True
+                    for offset in range(0, len(audio_data), ALIYUN_ASR_CHUNK_BYTES):
+                        await ws.send(audio_data[offset : offset + ALIYUN_ASR_CHUNK_BYTES])
+                    await ws.send(json.dumps(finish_task, ensure_ascii=False))
+                    continue
+
+                if event == "result-generated":
+                    sentence = (((message.get("payload", {}) or {}).get("output", {}) or {}).get("sentence", {}) or {})
+                    if sentence.get("heartbeat"):
+                        continue
+                    text = str(sentence.get("text", "") or "").strip()
+                    if text:
+                        last_text = text
+                        if bool(sentence.get("sentence_end")):
+                            transcripts.append(text)
+                    continue
+
+                if event == "task-finished":
+                    break
+
+                if event == "task-failed":
+                    logger.error(
+                        "Aliyun DashScope ASR failed: %s %s",
+                        header.get("error_code", "UNKNOWN"),
+                        header.get("error_message", "unknown error"),
+                    )
+                    return None
+
+            if not started:
+                logger.error("Aliyun DashScope ASR did not acknowledge task-started")
+                return None
+
+    except asyncio.TimeoutError:
+        logger.error("Aliyun DashScope ASR timed out")
+        return None
+    except Exception as exc:
+        logger.error("Aliyun DashScope ASR failed: %s", exc)
+        return None
+
+    transcript = "".join(part for part in transcripts if part).strip()
+    if transcript:
+        return transcript
+    return last_text or None
+
+
 async def transcribe_via_local_whisper(audio_data: bytes) -> str | None:
     if not LOCAL_WHISPER_CLI:
         return None
@@ -562,6 +756,10 @@ async def transcribe_via_local_whisper(audio_data: bytes) -> str | None:
 
 
 async def transcribe_audio(audio_data: bytes) -> tuple[str | None, str | None]:
+    transcript = await transcribe_via_aliyun_dashscope(audio_data)
+    if transcript:
+        return transcript, "aliyun-dashscope"
+
     transcript = await transcribe_via_openclaw_cli(audio_data)
     if transcript:
         return transcript, "openclaw-capability"
@@ -782,8 +980,11 @@ async def tts_speak(text: str) -> tuple[bytes | None, bool]:
 
 # --- Cardputer TCP 处理 ---
 async def handle_cardputer(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
+    global ACTIVE_CARDPUTER_WRITER, ACTIVE_CARDPUTER_ADDR
     addr = writer.get_extra_info("peername")
     logger.info(f"Cardputer connected: {addr}")
+    ACTIVE_CARDPUTER_WRITER = writer
+    ACTIVE_CARDPUTER_ADDR = str(addr)
     
     buffer = b""
     pending_binary_len = 0
@@ -836,6 +1037,9 @@ async def handle_cardputer(reader: asyncio.StreamReader, writer: asyncio.StreamW
     except Exception as e:
         logger.exception("Connection error %s: %s", addr, e)
     finally:
+        if ACTIVE_CARDPUTER_WRITER is writer:
+            ACTIVE_CARDPUTER_WRITER = None
+            ACTIVE_CARDPUTER_ADDR = None
         writer.close()
         try:
             await writer.wait_closed()
@@ -872,7 +1076,7 @@ async def process_message(msg: dict, writer: asyncio.StreamWriter):
                 return
 
         transcript, transcript_backend = await transcribe_audio(audio_data)
-        
+
         if not transcript:
             await send_error(writer, "Transcription failed")
             return
@@ -897,6 +1101,51 @@ async def process_message(msg: dict, writer: asyncio.StreamWriter):
             await send_status(writer, listening=True)
         else:
             await send_status(writer, listening=True)
+
+    elif msg_type == "text_input":
+        text = str(msg.get("text", "") or "").strip()
+        if not text:
+            await send_error(writer, "No text input")
+            return
+
+        await send_status(writer, listening=True, thinking=True)
+        reply = await send_to_agent(text)
+        if reply is None:
+            await send_error(writer, "Failed to reach host agent")
+            return
+
+        if reply and reply.strip():
+            writer.write(
+                (json.dumps({"type": "text", "text": reply}, ensure_ascii=False) + "\n").encode("utf-8")
+            )
+            await writer.drain()
+        await send_status(writer, listening=True)
+
+    elif msg_type in {"sensor_state", "sensor_event"}:
+        sensor = str(msg.get("sensor", "unknown") or "unknown")
+        LATEST_SENSOR_STATE[sensor] = {
+            "type": msg_type,
+            "sensor": sensor,
+            "requested": bool(msg.get("requested", False)),
+            "requestId": msg.get("requestId"),
+            "motion": msg.get("motion"),
+            "event": msg.get("event"),
+            "confidence": msg.get("confidence"),
+            "accelNorm": msg.get("accelNorm"),
+            "gyroNorm": msg.get("gyroNorm"),
+            "ax": msg.get("ax"),
+            "ay": msg.get("ay"),
+            "az": msg.get("az"),
+            "gx": msg.get("gx"),
+            "gy": msg.get("gy"),
+            "gz": msg.get("gz"),
+        }
+        request_id = str(msg.get("requestId", "") or "").strip()
+        if request_id:
+            future = PENDING_SENSOR_REQUESTS.get(request_id)
+            if future is not None and not future.done():
+                future.set_result(LATEST_SENSOR_STATE[sensor])
+        logger.info("Sensor %s snapshot updated payload=%s", sensor, LATEST_SENSOR_STATE[sensor])
     
     elif msg_type == "status":
         await send_status(writer, listening=True, speaking=False)

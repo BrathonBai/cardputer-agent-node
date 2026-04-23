@@ -1,0 +1,11 @@
+{
+  "id": "cardputer-agent",
+  "name": "Cardputer Agent Node",
+  "gateway": {
+    "name": "default",
+    "host": "bridge.local",
+    "port": 8766
+  },
+  "wifiProfiles": [],
+  "recordingMs": 6000
+}
